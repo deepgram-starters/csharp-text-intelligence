@@ -18,6 +18,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Deepgram;
 using Deepgram.Models.Analyze.v1;
+using Deepgram.Models.Exceptions.v1;
 using Microsoft.IdentityModel.Tokens;
 using Tomlyn;
 using Tomlyn.Model;
@@ -300,7 +301,7 @@ app.MapPost("/api/text-intelligence", async (HttpRequest request) =>
         var statusCode = 500;
 
         var msg = ex.Message.ToLowerInvariant();
-        if (!string.IsNullOrEmpty(url))
+        if (!string.IsNullOrEmpty(url) && ex is DeepgramRESTException { ErrCode: "REMOTE_CONTENT_ERROR" })
         {
             errorCode = "INVALID_URL";
             statusCode = 400;
