@@ -18,6 +18,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Deepgram;
 using Deepgram.Models.Analyze.v1;
+using Deepgram.Models.Exceptions.v1;
 using Microsoft.IdentityModel.Tokens;
 using Tomlyn;
 using Tomlyn.Model;
@@ -173,12 +174,13 @@ app.MapPost("/api/text-intelligence", async (HttpRequest request) =>
         }, statusCode: 401);
     }
 
+    string? url = null;
     try
     {
         // Read JSON body
         var body = await request.ReadFromJsonAsync<Dictionary<string, string>>();
         var text = body?.GetValueOrDefault("text");
-        var url = body?.GetValueOrDefault("url");
+        url = body?.GetValueOrDefault("url");
 
         // Validate that exactly one of text or url is provided
         if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(url))
@@ -207,9 +209,7 @@ app.MapPost("/api/text-intelligence", async (HttpRequest request) =>
             }, statusCode: 400);
         }
 
-        // Get the text content (either directly or from URL)
-        string textContent;
-
+        // A URL is passed to Deepgram, which fetches it; this server never does.
         if (!string.IsNullOrEmpty(url))
         {
             // Validate URL format
@@ -225,46 +225,10 @@ app.MapPost("/api/text-intelligence", async (HttpRequest request) =>
                     }
                 }, statusCode: 400);
             }
-
-            // Fetch text from URL
-            try
-            {
-                using var httpClient = new HttpClient();
-                var response = await httpClient.GetAsync(url);
-                if (!response.IsSuccessStatusCode)
-                {
-                    return HttpResults.Json(new Dictionary<string, object>
-                    {
-                        ["error"] = new Dictionary<string, string>
-                        {
-                            ["type"] = "validation_error",
-                            ["code"] = "INVALID_URL",
-                            ["message"] = $"Failed to fetch URL: {response.StatusCode}",
-                        }
-                    }, statusCode: 400);
-                }
-                textContent = await response.Content.ReadAsStringAsync();
-            }
-            catch (Exception e)
-            {
-                return HttpResults.Json(new Dictionary<string, object>
-                {
-                    ["error"] = new Dictionary<string, string>
-                    {
-                        ["type"] = "validation_error",
-                        ["code"] = "INVALID_URL",
-                        ["message"] = $"Failed to fetch URL: {e.Message}",
-                    }
-                }, statusCode: 400);
-            }
-        }
-        else
-        {
-            textContent = text!;
         }
 
         // Check for empty text
-        if (string.IsNullOrWhiteSpace(textContent))
+        if (string.IsNullOrEmpty(url) && string.IsNullOrWhiteSpace(text))
         {
             return HttpResults.Json(new Dictionary<string, object>
             {
@@ -312,9 +276,9 @@ app.MapPost("/api/text-intelligence", async (HttpRequest request) =>
         if (intents == "true") schema.Intents = true;
 
         // Call Deepgram API
-        var result = await deepgramClient.AnalyzeText(
-            new TextSource(textContent),
-            schema);
+        var result = string.IsNullOrEmpty(url)
+            ? await deepgramClient.AnalyzeText(new TextSource(text!), schema)
+            : await deepgramClient.AnalyzeUrl(new UrlSource(url), schema);
 
         if (result == null)
         {
@@ -337,7 +301,12 @@ app.MapPost("/api/text-intelligence", async (HttpRequest request) =>
         var statusCode = 500;
 
         var msg = ex.Message.ToLowerInvariant();
-        if (msg.Contains("text"))
+        if (!string.IsNullOrEmpty(url) && ex is DeepgramRESTException { ErrCode: "REMOTE_CONTENT_ERROR" })
+        {
+            errorCode = "INVALID_URL";
+            statusCode = 400;
+        }
+        else if (msg.Contains("text"))
         {
             errorCode = "INVALID_TEXT";
             statusCode = 400;
